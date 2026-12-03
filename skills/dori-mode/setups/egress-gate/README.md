@@ -396,7 +396,8 @@ write posted about 40 cards, the same file again on each retry, and every file u
   another such write is `403 {"error": "owner-message-limit-card-waiting", "card": "<link>", "id": "<id>"}`
   (wait for the decision or a new owner message); a newer version of the same work still replaces the card, in the
   place that card waits (the approval channel itself when its thread could not be made), and the same write sent
-  again gets the waiting card's own `202` answer, no second card. A vault restore is the same write only with the
+  again (the same body and the same `Content-Type` and `Accept` the card replays) gets the waiting card's own
+  `202` answer, no second card; a write differing only in those headers is a newer version and replaces the card. A vault restore is the same write only with the
   same content: restoring another revision of the note is a newer version and replaces the card. A note write is
   the same work only for the same note path: another note waits on the card and replaces nothing.
 - A write with any other reason (sharing, outside attendees, not owned) still gets its own card as before.

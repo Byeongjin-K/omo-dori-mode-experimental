@@ -2609,14 +2609,16 @@ class Gate:
         # the poller decides nothing, so cards asked at once share the thread and no thread is closed under a new card.
         # A vault restore parks with no body: its content is the work, so it decides what is the same write.
         vault_content = (data["restore_content"] if restoring else body.decode("utf-8")) if api == "obsidian" else None
+        # The headers approval replays with the write; a change in them (a media upload's Content-Type) is new work.
+        replayed_headers = {k: v for k, v in headers.items() if k.lower() in {"content-type", "accept"}}
         thread = None
         async with self.approval_lock:
             if reason == "owner-message-write-limit":
                 # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": the same write sent again while its limit card waits
                 # gets that card back, not a second one. (Other cards keep the rule below: a re-ask replaces the card.)
                 sent = dict(uid=uid, method=method, path=path, query=json.loads(json_bytes(query)),
-                            body=base64.b64encode(body).decode(), owner_message=proof, reason=reason,
-                            restoring=restoring, vault_content=vault_content)
+                            headers=replayed_headers, body=base64.b64encode(body).decode(), owner_message=proof,
+                            reason=reason, restoring=restoring, vault_content=vault_content)
                 for entry in self.pending():
                     if entry.get("status") == "pending" and all(entry.get(k) == v for k, v in sent.items()):
                         return 202, {}, json_bytes(dict(status="pending_approval", id=entry["id"], card=entry["card"],
@@ -2653,7 +2655,7 @@ class Gate:
             host, _, route = path[1:].partition("/")
             entry = dict(id=identity, ts=utc(), uid=uid, method=method, path=path, query=query,
                          upstream_url=self.base(host) + "/" + quote(route, safe="/:@") + ("?" + urlencode(query) if query else ""),
-                         headers={k: v for k, v in headers.items() if k.lower() in {"content-type", "accept"}},
+                         headers=replayed_headers,
                          body=base64.b64encode(body).decode(), owner_message=proof,
                          owner_order=self.order_facts.get(proof), owner_todo=self.todo_facts.get(proof),
                          owner_kakao=self.kakao_facts.get(proof),

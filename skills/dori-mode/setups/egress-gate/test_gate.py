@@ -3723,6 +3723,30 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.cards[entry["message"]].startswith("🔁 새 판으로 대체됨"))
         self.assertEqual([base64.b64decode(e["body"]) for e in self.service.pending()], [b"v3"])
 
+    async def test_a_header_only_revision_past_the_limit_replaces_the_card_and_runs_with_its_header(self):
+        # Review 3 of #517: the same-write check left out the headers the card replays, so a media upload corrected
+        # from text/plain to text/csv got the first card back, and approving it sent text/plain.
+        # Given: the owner message already used its one write, and a media upload waits on its card as text/plain.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        upload = "/www.googleapis.com/upload/drive/v3/files?uploadType=media"
+        status, first = await self.request(path=upload, raw=b"a,b\n", headers={"content-type": "text/plain"})
+        first = json.loads(first)
+        self.assertEqual((status, first["status"]), (202, "pending_approval"))
+        writes = len(self.writes())
+        # When: the same bytes come again as text/csv.
+        status, second = await self.request(path=upload, raw=b"a,b\n", headers={"content-type": "text/csv"})
+        second = json.loads(second)
+        # Then: it is a revision: a new card replaces the first, and approving it uploads as text/csv.
+        self.assertEqual((status, second["status"]), (202, "pending_approval"))
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertEqual([e["id"] for e in self.service.pending()], [second["id"]])
+        self.approve()
+        await self.service.poll_approvals()
+        (write,) = self.writes()[writes:]
+        self.assertEqual(write[2].get("content-type"), "text/csv")
+
     async def test_restoring_another_revision_of_a_note_past_the_limit_replaces_the_waiting_card(self):
         # Review 1 of #517 (finding 1): a vault restore parks with an empty body and its content in restore_content,
         # so two revisions of one note matched as the same retry and the second got the first card back.
