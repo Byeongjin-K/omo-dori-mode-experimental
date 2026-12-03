@@ -915,10 +915,11 @@ def clean_path(target: str) -> tuple[str, list[tuple[str, str]]]:
 
 
 def safe_path(path: str) -> str:
-    """Strip queries and Discord capability tokens from all journal paths."""
-    path = path.split("?", 1)[0]
-    path = re.sub(r"(/webhooks/\d+/)[^/]+", r"\1[redacted]", path)
-    return re.sub(r"(/interactions/\d+/)[^/]+", r"\1[redacted]", path)
+    """Strip queries and Discord capability tokens from all journal paths. The path is decoded first: Discord
+    routes a percent-encoded id like a plain one, so an encoded webhook or interaction id must not keep its token."""
+    path = unquote(path.split("?", 1)[0])
+    path = re.sub(r"(/webhooks/[^/]+/)[^/]+", r"\1[redacted]", path)
+    return re.sub(r"(/interactions/[^/]+/)[^/]+", r"\1[redacted]", path)
 
 
 def journal_path(path: str, query: list[tuple[str, str]]) -> str:

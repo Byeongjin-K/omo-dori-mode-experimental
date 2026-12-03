@@ -3567,6 +3567,28 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("QA_CAPABILITY_ONLY", text)
             self.assertNotIn("QA_BODY_ONLY", text)
 
+    async def test_an_encoded_discord_capability_path_is_masked_in_the_journal_and_the_summary(self):
+        # Review 2 of #518: the journal masked the raw target, so a percent-encoded webhook or interaction id kept its
+        # token whole in denials.jsonl, and the summary exported that Discord API path.
+        # Given: a row a gate before this fix journaled with the encoded path, then two refused encoded paths now.
+        self.approval()
+        self.write_day([], denials=[{"ts": dt.datetime.now(dt.timezone.utc).isoformat(), "uid": 1004, "port": "discord",
+                                     "method": "POST", "path": "/api/v10/webhooks/%37/QA_OLD_TOKEN", "reason": "not-allowed"}])
+        for path in ("/api/v10/webhooks/%39%39%39/QA_WEBHOOK_TOKEN", "/api/v10/interactions/%31%32/QA_INTERACTION_TOKEN/callback"):
+            status, _ = await self.request(path=path, port="discord", data={"content": "x"})
+            self.assertNotEqual(status, 200)
+        journal = "".join((self.state / "denials.jsonl").read_text().splitlines(keepends=True)[1:])
+        self.assertIn("/api/v10/webhooks/999/[redacted]", journal)
+        with contextlib.redirect_stdout(io.StringIO()):
+            await asyncio.to_thread(summary.post_summary, self.config, 24)
+        (message,) = self.attachments
+        (attachment,) = self.attachments[message].values()
+        for text in (journal, self.cards[message], attachment):
+            self.assertNotIn("QA_WEBHOOK_TOKEN", text)
+            self.assertNotIn("QA_INTERACTION_TOKEN", text)
+        for text in (self.cards[message], attachment):
+            self.assertNotIn("QA_OLD_TOKEN", text)
+
     async def test_summary_masks_a_fine_grained_github_token(self):
         # Review 1 of #518 (finding 2): the token shapes knew ghp_ and its kin but not fine-grained github_pat_ tokens.
         self.approval()

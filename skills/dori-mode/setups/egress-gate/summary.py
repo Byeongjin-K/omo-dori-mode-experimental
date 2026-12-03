@@ -235,10 +235,11 @@ def message(*args, **kwargs) -> str:
 def target(row: dict) -> str:
     """A refused request names its host only, unless it is a Google API path (resource ids) or a Discord API
     path on the Discord port (safe_path already masks webhook and interaction tokens): other services carry
-    capabilities in the path, and safe_path strips only queries. The port alone does not make a path Discord's."""
+    capabilities in the path, and safe_path strips only queries. The port alone does not make a path Discord's,
+    and a path still percent-encoded (a journal row from before safe_path decoded) may hide a token: host only."""
     path = str(row.get("path", ""))
     host = path.lstrip("/").split("/", 1)[0]
-    discord = row.get("port") == "discord" and path.startswith("/api/v10/")
+    discord = row.get("port") == "discord" and path.startswith("/api/v10/") and "%" not in path
     return path if discord or host.endswith(".googleapis.com") else host
 
 

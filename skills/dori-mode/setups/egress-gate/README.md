@@ -518,7 +518,8 @@ counts) until the message is at most 1900 characters. The attachment lists every
 verb, title, success or HTTP status, link or id, approving card, `되살리기 POST /_gate/restore/<id>`,
 folder ids, the owner message link), every refused write (method, reason, and the path for a Google API
 request or a `/api/v10/` path on the Discord port; only the host for any other path, the Discord port's
-included, since such a path can be a capability) and every
+included, since such a path can be a capability; the journal decodes a path before masking webhook and
+interaction tokens, so a percent-encoded id keeps no token, and a still-encoded path is shown by host only) and every
 waiting card with its link, a waiting batch card item by item (kind, names, refs, state). It never
 carries request bodies or headers, and the gate's bot token plus token-shaped strings (Discord bot,
 Google access/refresh, Slack, GitHub classic and fine-grained) are masked as `[가림]` in the post and the
