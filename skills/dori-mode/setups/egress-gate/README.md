@@ -390,13 +390,15 @@ write posted about 40 cards, the same file again on each retry, and every file u
   no card: `403 {"error": "owner-message-write-limit", "next": "POST /_gate/batch", "item": {...}}`, `item` being
   that write as a batch list item. The whole job goes on one batch card, where folders made in the job are named by
   `ref`, which single cards cannot do. A write whose item a batch list would refuse (a name holding `://`, a name
-  the list does not take) is not sent there: it waits on a card like any other write below.
+  the list does not take, a Drive id not the owner's, a move's source folder included) is not sent there: it waits
+  on a card like any other write below.
 - Any other write the limit alone holds gets a card, one at a time per owner message: while that card waits,
   another such write is `403 {"error": "owner-message-limit-card-waiting", "card": "<link>", "id": "<id>"}`
   (wait for the decision or a new owner message); a newer version of the same work still replaces the card, in the
   place that card waits (the approval channel itself when its thread could not be made), and the same write sent
   again gets the waiting card's own `202` answer, no second card. A vault restore is the same write only with the
-  same content: restoring another revision of the note is a newer version and replaces the card.
+  same content: restoring another revision of the note is a newer version and replaces the card. A note write is
+  the same work only for the same note path: another note waits on the card and replaces nothing.
 - A write with any other reason (sharing, outside attendees, not owned) still gets its own card as before.
 
 ### Batch approval

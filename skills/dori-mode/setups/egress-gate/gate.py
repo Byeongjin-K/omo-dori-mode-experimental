@@ -2144,8 +2144,10 @@ class Gate:
         if reasons and not approved_by:
             limit_key = (batch_write_key(method, path, query, headers, body, data)
                          if set(reasons) == {"owner-message-write-limit"} and not restore else None)
-            # Only a write POST /_gate/batch would take is sent there; any other waits on a card of its own.
-            if limit_key is not None and not batch_refusals([batch_list_item(limit_key)])[0]:
+            listed = batch_refusals([batch_list_item(limit_key)]) if limit_key is not None else None
+            # Only a write POST /_gate/batch would take is sent there, its Drive ids owned too (a move's source folder
+            # is checked there only); any other waits on a card of its own.
+            if listed and not listed[0] and await self.batch_owners(listed[1]) is not None:
                 # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": a 76-file upload past the limit posted ~40 cards,
                 # one per write, and every file under a parked folder failed. A folder, upload or move past the
                 # limit is refused without a card; the whole job goes on one batch card, folders named by ref.
@@ -2359,6 +2361,17 @@ class Gate:
         lines += [f"근거: {proof}", "✅ 실행 · ⛔ 취소"]
         return "\n".join(lines)
 
+    async def batch_owners(self, existing) -> dict | None:
+        """The names of a list's existing Drive ids, or None when any of them is not the owner's."""
+        names = {}
+        for file_id in sorted(existing):
+            found = []
+            data = await self.drive_owned(file_id, found)
+            if found:
+                return None
+            names[file_id] = " ".join(str(data.get("name") or file_id).splitlines())
+        return names
+
     async def batch_submit(self, uid, headers, body) -> tuple[int, bytes]:
         """POST /_gate/batch {title, items}: refuse the whole list or post its one card in the approval channel."""
         approval = self.config.get("approval")
@@ -2372,14 +2385,9 @@ class Gate:
             reasons = sorted(set(reasons) | {"batch-invalid"})
         elif "://" in title:
             reasons = sorted(set(reasons) | {"batch-external-url"})
-        names = {}
-        for file_id in sorted(existing) if not reasons else []:
-            found = []
-            data = await self.drive_owned(file_id, found)
-            if found:
-                reasons = ["batch-not-owned"]
-                break
-            names[file_id] = " ".join(str(data.get("name") or file_id).splitlines())
+        names = await self.batch_owners(existing) if not reasons else {}
+        if names is None:
+            reasons = ["batch-not-owned"]
         if reasons:
             raise Refused("batch-refused", extra={"reasons": reasons})
         identity = hashlib.sha256(json.dumps({"owner_message": proof, "title": title, "items": items},
@@ -2762,10 +2770,10 @@ class Gate:
     @staticmethod
     def replaces(entry, thread, api, op, path, method, title, incoming) -> bool:
         """Whether a newer card for this work in `thread` replaces the undecided card `entry` (supersede); `incoming`
-        is the newer request's grantee."""
+        is the newer request's grantee. Every note shares the route /_vault/note; its title is the note's path."""
         return not (entry.get("thread") != thread or entry.get("api") != api or entry.get("op") != op
                     or entry.get("path") != path or entry.get("status") != "pending"
-                    or method == "POST" and entry.get("title") != title
+                    or (method == "POST" or api == "obsidian") and entry.get("title") != title
                     or method == "POST" and path.endswith(("/permissions", "/acl"))
                     and grantee(base64.b64decode(entry.get("body") or "")) != incoming)
 

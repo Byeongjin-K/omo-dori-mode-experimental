@@ -3672,6 +3672,57 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Notes/new.md", run("git", "--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main"))
         self.assertEqual(run("git", "--git-dir", str(remote), "show", "main:Big.md"), "x" * 100000)
 
+    async def test_a_move_out_of_a_folder_the_owner_does_not_own_past_the_limit_gets_its_own_card(self):
+        # Review 2 of #517 (finding 1): the batch redirect checked the item's shape, not the ownership POST /_gate/batch
+        # checks, so a move out of another owner's folder was sent to a list that refuses it (batch-not-owned).
+        # Given: the owner message already used its one write, and the source folder is not the owner's.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        self.foreign_files = {"theirs1"}
+        status, answer = await self.submit_batch([{"kind": "move", "file": "m1", "from": "theirs1", "to": "new1"}])
+        self.assertEqual((status, answer["reasons"]), (403, ["batch-not-owned"]))
+        # When: the Dori moves the owned file out of that folder past the limit.
+        status, body = await self.request("PATCH", "/www.googleapis.com/drive/v3/files/m1?addParents=new1"
+                                          "&removeParents=theirs1&fields=id")
+        # Then: it waits on a card of its own instead of being sent to a list that refuses it.
+        self.assertEqual((status, json.loads(body)["status"]), (202, "pending_approval"))
+        self.assertEqual([e["reason"] for e in self.service.pending()], ["owner-message-write-limit"])
+
+    async def test_another_note_past_the_limit_waits_on_the_card_and_replaces_nothing(self):
+        # Review 2 of #517 (finding 2): a waiting card was replaced by any note write, since every note shares the
+        # route /_vault/note, so unrelated notes each cancelled the last card and posted their own.
+        # Given: a vault, and an owner message past its one write with a card waiting for Notes/a.md.
+        run = lambda *a, cwd=None: subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout
+        work, remote = self.state / "seed", self.state / "remote.git"
+        run("git", "init", "-q", "--bare", "-b", "main", str(remote))
+        run("git", "init", "-q", "-b", "main", str(work))
+        (work / "Notes").mkdir()
+        (work / "Notes" / "a.md").write_text("v0")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A", cwd=work)
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed", cwd=work)
+        run("git", "push", "-q", str(remote), "main", cwd=work)
+        self.config["vault"] = {"dir": str(self.state / "vault.git"), "remote": "file://" + str(remote),
+                                "ssh_key": str(self.state / "unused-key"), "allowed_prefix": "Notes"}
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=b"v1"))[0], 200)
+        status, body = await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=b"v2")
+        self.assertEqual(status, 202)
+        card = json.loads(body)
+        # When: the Dori writes another note.
+        status, body = await self.request("PUT", "/_vault/note?path=Notes/b.md", raw=b"other")
+        # Then: it waits on that card, and the card still waits untouched.
+        self.assertEqual((status, json.loads(body)), (403, {"error": "owner-message-limit-card-waiting",
+                                                            "card": card["card"], "id": card["id"]}))
+        (entry,) = self.service.pending()
+        self.assertEqual(entry["id"], card["id"])
+        self.assertTrue(self.cards[entry["message"]].startswith("승인 필요"))
+        # When: a revision of the waiting note comes in. Then: it still replaces its own card.
+        self.assertEqual((await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=b"v3"))[0], 202)
+        self.assertTrue(self.cards[entry["message"]].startswith("🔁 새 판으로 대체됨"))
+        self.assertEqual([base64.b64decode(e["body"]) for e in self.service.pending()], [b"v3"])
+
     async def test_restoring_another_revision_of_a_note_past_the_limit_replaces_the_waiting_card(self):
         # Review 1 of #517 (finding 1): a vault restore parks with an empty body and its content in restore_content,
         # so two revisions of one note matched as the same retry and the second got the first card back.
