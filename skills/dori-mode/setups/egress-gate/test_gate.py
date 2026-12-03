@@ -2495,6 +2495,50 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([json.loads(base64.b64decode(e["body"]))["notes"] for e in limit_cards], ["고친 판"])
         self.assertEqual(len(self.batch_card_posts()), 3)
 
+    async def test_a_drive_write_past_the_limit_that_no_batch_list_takes_gets_its_own_card(self):
+        # Review 1 of #517 (finding 2): a folder name holding "://" has a batch key, but POST /_gate/batch refuses an
+        # item with "://" (batch-external-url), so the way on the refusal named could never run.
+        # Given: the owner message already used its one write.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        name = "https://example.net 자료"
+        status, answer = await self.submit_batch([{"kind": "folder", "name": name, "parent": "root1"}])
+        self.assertEqual((status, answer["reasons"]), (403, ["batch-external-url"]))
+        # When: the Dori makes that folder past the limit.
+        status, body = await self.batch_folder(None, name, "root1")
+        # Then: it waits on a card of its own instead of being sent to a list that refuses it.
+        self.assertEqual((status, json.loads(body)["status"]), (202, "pending_approval"))
+        self.assertEqual([e["reason"] for e in self.service.pending()], ["owner-message-write-limit"])
+
+    async def test_a_revision_replaces_a_limit_card_that_stayed_in_the_approval_channel(self):
+        # Review 1 of #517 (finding 3): a card whose thread could not be made stays in the approval channel, and every
+        # revision of it was refused as another write, so the owner had to decide the stale card first.
+        # Given: past the limit, task A's card posted while Discord refused to open its thread.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        tasks = "/tasks.googleapis.com/tasks/v1/lists/l/tasks"
+        self.assertEqual((await self.request(path=tasks, data={"title": "0"}))[0], 200)
+        real_call = self.service.bot_call
+
+        async def no_threads(method, path, data=None):
+            if method == "POST" and path.endswith("/threads"):
+                return 503, {}, b"{}"
+            return await real_call(method, path, data)
+
+        self.service.bot_call = no_threads
+        self.assertEqual((await self.request(path=tasks, data={"title": "A"}))[0], 202)
+        (task,) = self.service.pending()
+        self.assertEqual(task["thread"], "20")
+        self.service.bot_call = real_call
+        # When: a revised version of task A comes in.
+        status, _ = await self.request(path=tasks, data={"title": "A", "notes": "고친 판"})
+        # Then: it replaces that card where it stands, and one limit card still waits.
+        self.assertEqual(status, 202)
+        self.assertTrue(self.cards[task["message"]].startswith("🔁 새 판으로 대체됨"))
+        (revised,) = self.service.pending()
+        self.assertEqual((json.loads(base64.b64decode(revised["body"]))["notes"], revised["thread"]), ("고친 판", "20"))
+
     async def order_request(self, order="17", **kwargs):
         return await self.request(proof=False, headers={"x-dori-owner-order": order, **kwargs.pop("headers", {})},
                                   **kwargs)
@@ -3627,6 +3671,38 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request(path="/_gate/restore/" + rows[-1]["id"]))[0], 200)
         self.assertNotIn("Notes/new.md", run("git", "--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main"))
         self.assertEqual(run("git", "--git-dir", str(remote), "show", "main:Big.md"), "x" * 100000)
+
+    async def test_restoring_another_revision_of_a_note_past_the_limit_replaces_the_waiting_card(self):
+        # Review 1 of #517 (finding 1): a vault restore parks with an empty body and its content in restore_content,
+        # so two revisions of one note matched as the same retry and the second got the first card back.
+        # Given: a note written twice on one owner message, which then has no writes left.
+        run = lambda *a, cwd=None: subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout
+        work, remote = self.state / "seed", self.state / "remote.git"
+        run("git", "init", "-q", "--bare", "-b", "main", str(remote))
+        run("git", "init", "-q", "-b", "main", str(work))
+        (work / "Notes").mkdir()
+        (work / "Notes" / "a.md").write_text("v0")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A", cwd=work)
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed", cwd=work)
+        run("git", "push", "-q", str(remote), "main", cwd=work)
+        self.config["vault"] = {"dir": str(self.state / "vault.git"), "remote": "file://" + str(remote),
+                                "ssh_key": str(self.state / "unused-key"), "allowed_prefix": "Notes"}
+        for text in ("v1", "v2"):
+            self.assertEqual((await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=text.encode()))[0], 200)
+        first, second = self.changes()
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 2}
+        # When: the Dori restores the first write (back to v0), then the second instead (back to v1).
+        status, body = await self.request(path="/_gate/restore/" + first["id"])
+        self.assertEqual(status, 202)
+        card = json.loads(body)
+        status, body = await self.request(path="/_gate/restore/" + second["id"])
+        # Then: the second restore is new work: it gets its own card, which replaces the first.
+        self.assertEqual(status, 202)
+        self.assertNotEqual(json.loads(body)["id"], card["id"])
+        (waiting,) = self.service.pending()
+        self.assertEqual(waiting["vault_content"], "v1")
+        self.assertTrue(self.cards[card["card"].rsplit("/", 1)[1]].startswith("🔁 새 판으로 대체됨"))
 
     async def test_admin_restore_requires_no_owner_proof(self):
         await self.request("DELETE", "/tasks.googleapis.com/tasks/v1/lists/l/tasks/t")

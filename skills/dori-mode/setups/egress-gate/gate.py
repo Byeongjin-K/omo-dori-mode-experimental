@@ -2144,7 +2144,8 @@ class Gate:
         if reasons and not approved_by:
             limit_key = (batch_write_key(method, path, query, headers, body, data)
                          if set(reasons) == {"owner-message-write-limit"} and not restore else None)
-            if limit_key is not None:
+            # Only a write POST /_gate/batch would take is sent there; any other waits on a card of its own.
+            if limit_key is not None and not batch_refusals([batch_list_item(limit_key)])[0]:
                 # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": a 76-file upload past the limit posted ~40 cards,
                 # one per write, and every file under a parked folder failed. A folder, upload or move past the
                 # limit is refused without a card; the whole job goes on one batch card, folders named by ref.
@@ -2598,13 +2599,16 @@ class Gate:
         reason = ",".join(sorted(set(reasons)))
         # Owner Q474 (2026-11-03): from choosing the thread until the card is on record, no other card chooses one and
         # the poller decides nothing, so cards asked at once share the thread and no thread is closed under a new card.
+        # A vault restore parks with no body: its content is the work, so it decides what is the same write.
+        vault_content = (data["restore_content"] if restoring else body.decode("utf-8")) if api == "obsidian" else None
+        thread = None
         async with self.approval_lock:
             if reason == "owner-message-write-limit":
                 # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": the same write sent again while its limit card waits
                 # gets that card back, not a second one. (Other cards keep the rule below: a re-ask replaces the card.)
                 sent = dict(uid=uid, method=method, path=path, query=json.loads(json_bytes(query)),
                             body=base64.b64encode(body).decode(), owner_message=proof, reason=reason,
-                            restoring=restoring)
+                            restoring=restoring, vault_content=vault_content)
                 for entry in self.pending():
                     if entry.get("status") == "pending" and all(entry.get(k) == v for k, v in sent.items()):
                         return 202, {}, json_bytes(dict(status="pending_approval", id=entry["id"], card=entry["card"],
@@ -2616,11 +2620,14 @@ class Gate:
                                 and entry.get("status") == "pending" and entry.get("reason") == reason), None)
                 if waiting:
                     base = f"/channels/{waiting['channel']}/messages/{waiting['message']}"
-                    if (waiting.get("thread") == channel
+                    if (not waiting.get("thread")
                             or not self.replaces(waiting, waiting.get("thread"), api, op, path, method, title, grantee(body))
                             or await self.owner_reacted(base, "⛔") or await self.owner_reacted(base, "✅")):
                         raise Refused("owner-message-limit-card-waiting", extra=dict(card=waiting["card"], id=waiting["id"]))
-            thread = await self.card_thread(channel, proof, f"{CARD_KIND.get(api, api)} · {(title or op)[:40]}")
+                    # The revision goes where the card it replaces waits, the approval channel too when that card's
+                    # thread could not be made, so supersede finds it and one card still waits.
+                    thread = str(waiting["thread"])
+            thread = thread or await self.card_thread(channel, proof, f"{CARD_KIND.get(api, api)} · {(title or op)[:40]}")
             await self.supersede(thread, api, op, path, method, title, body)
             # Owner 2026-10-19 00:00 KST: the card shows who, what and the reactions; the reason,
             # the owner-message link and the expiry stay in the pending record.
@@ -2650,7 +2657,7 @@ class Gate:
                          delete=op in {"events.delete", "tasks.delete"} or op == "files.update" and data.get("trashed") is True)
             if api == "obsidian":
                 entry["vault_path"] = dict(query)["path"]
-                entry["vault_content"] = data["restore_content"] if restoring else body.decode("utf-8")
+                entry["vault_content"] = vault_content
             private_write(self.state / "pending" / (identity + ".json"), json_bytes(entry))
         for emoji in ("✅", "⛔"):
             status, _, _ = await self.bot_call("PUT", f"/channels/{channel}/messages/{message}/reactions/{quote(emoji)}/@me")
