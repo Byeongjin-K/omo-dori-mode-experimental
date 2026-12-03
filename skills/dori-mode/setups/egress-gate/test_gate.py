@@ -3544,6 +3544,60 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(secret, text)
         self.assertIn("bot [가림]", attachment)
 
+    async def test_summary_keeps_a_discord_port_path_only_when_it_is_the_discord_api(self):
+        # Review 1 of #518 (finding 1): every refusal on the Discord port kept its whole path, so a webhook capability
+        # sent there wrongly went into the attachment.
+        # Given: a write refused on the Discord port whose path is another service's capability, and a refused
+        # Discord API path (its webhook token already masked by safe_path).
+        self.approval()
+        now = dt.datetime.now(dt.timezone.utc)
+        self.write_day([], denials=[{"ts": now.isoformat(), "uid": 1004, "port": "discord", "method": "POST",
+                                     "path": "/api/v10/webhooks/5/[redacted]", "reason": "not-allowed"}])
+        status, _ = await self.request(path="/hooks.slack.com/services/T000/B000/QA_CAPABILITY_ONLY", port="discord",
+                                       data={"content": "QA_BODY_ONLY"})
+        self.assertEqual(status, 403)
+        with contextlib.redirect_stdout(io.StringIO()):
+            await asyncio.to_thread(summary.post_summary, self.config, 24)
+        (message,) = self.attachments
+        (attachment,) = self.attachments[message].values()
+        # Then: the non-API refusal names its host only; the Discord API path stays whole.
+        self.assertIn("POST hooks.slack.com · ", attachment)
+        self.assertIn("POST /api/v10/webhooks/5/[redacted] · ", attachment)
+        for text in (self.cards[message], attachment):
+            self.assertNotIn("QA_CAPABILITY_ONLY", text)
+            self.assertNotIn("QA_BODY_ONLY", text)
+
+    async def test_summary_masks_a_fine_grained_github_token(self):
+        # Review 1 of #518 (finding 2): the token shapes knew ghp_ and its kin but not fine-grained github_pat_ tokens.
+        self.approval()
+        token = "github_pat_" + "A1b2C3d4E5" * 2 + "_" + "F6g7H8i9J0" * 6
+        await self.request(data={"summary": "pat " + token})
+        with contextlib.redirect_stdout(io.StringIO()):
+            await asyncio.to_thread(summary.post_summary, self.config, 24)
+        (message,) = self.attachments
+        (attachment,) = self.attachments[message].values()
+        self.assertNotIn(token, self.cards[message])
+        self.assertNotIn("github_pat_", attachment)
+        self.assertIn("pat [가림]", attachment)
+
+    async def test_summary_groups_plain_moves_by_the_folder_they_went_into(self):
+        # Review 1 of #518 (finding 3): a move (files.update with addParents) recorded no folders, so moves into two
+        # folders on one owner message fell into one job and the attachment had no destination folder ids.
+        self.approval()
+        for file_id, to in (("m1", "dest1"), ("m2", "dest2")):
+            status, _ = await self.request("PATCH", f"/www.googleapis.com/drive/v3/files/{file_id}?addParents={to}"
+                                           "&removeParents=old1&fields=id")
+            self.assertEqual(status, 200)
+        self.assertEqual([row.get("folders") for row in self.changes()],
+                         [[{"id": "dest1", "name": "Before"}], [{"id": "dest2", "name": "Before"}]])
+        with contextlib.redirect_stdout(io.StringIO()):
+            await asyncio.to_thread(summary.post_summary, self.config, 24)
+        (message,) = self.attachments
+        (attachment,) = self.attachments[message].values()
+        self.assertEqual(self.cards[message].count("- 드라이브 수정 1건 · 폴더 「Before」"), 2)
+        for folder in ("dest1", "dest2"):
+            self.assertIn(f"- 폴더 Before (id {folder})", attachment)
+
     async def test_summary_attachment_lists_a_waiting_batch_card_item_by_item(self):
         self.approval()
         status, _ = await self.submit_batch(title="Gate QA")

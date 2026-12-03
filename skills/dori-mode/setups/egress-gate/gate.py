@@ -2092,11 +2092,13 @@ class Gate:
                    path=journal_path(path, query), status=status, resource=resource,
                    owner_message=proof, snapshot=snapname,
                    restorable=restorable and 200 <= status < 300)
-        if api == "drive" and op in {"files.create", "files.copy"} and isinstance(request, dict):
+        if api == "drive" and isinstance(request, dict):
+            created = op in {"files.create", "files.copy"}
             # A Dori asking fields=id gets no name back; the request's own metadata names the file.
-            if resource and isinstance(request.get("name"), str):
+            if created and resource and isinstance(request.get("name"), str):
                 resource.setdefault("name", request["name"])
-            parents = [p for p in request.get("parents") or [] if isinstance(p, str)]
+            # A create names its folders in the metadata; a move (files.update) names where it went in addParents.
+            parents = [p for p in request.get("parents") or [] if isinstance(p, str)] if created else []
             parents += [p for key, value in query if key == "addParents" for p in value.split(",") if p]
             if parents:
                 row["folders"] = [dict(id=p, name=self.cached(("drive-folder", p)) or "") for p in parents]

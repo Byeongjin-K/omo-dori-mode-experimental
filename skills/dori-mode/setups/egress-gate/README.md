@@ -516,14 +516,16 @@ reason: `- 승인 기다림 드라이브 추가 40건 · 근거 글당 쓰기 �
 per waiting batch card, at most three, and `자세한 목록은 첨부 파일`. Lines drop (into the overflow
 counts) until the message is at most 1900 characters. The attachment lists every write by job (time,
 verb, title, success or HTTP status, link or id, approving card, `되살리기 POST /_gate/restore/<id>`,
-folder ids, the owner message link), every refused write (method, reason, and the path for a Google or
-Discord API request; only the host for any other service, whose path can be a capability) and every
+folder ids, the owner message link), every refused write (method, reason, and the path for a Google API
+request or a `/api/v10/` path on the Discord port; only the host for any other path, the Discord port's
+included, since such a path can be a capability) and every
 waiting card with its link, a waiting batch card item by item (kind, names, refs, state). It never
 carries request bodies or headers, and the gate's bot token plus token-shaped strings (Discord bot,
-Google access/refresh, Slack, GitHub) are masked as `[가림]` in the post and the attachment. Cards
-merged into a batch card are not counted as waiting. Drive creates and copies are
+Google access/refresh, Slack, GitHub classic and fine-grained) are masked as `[가림]` in the post and the
+attachment. Cards merged into a batch card are not counted as waiting. Drive creates and copies are
 journaled with the request's file `name` when Google's answer has none (a Dori asking `fields=id`) and
-`folders: [{id, name}]` for their parents. Optional config `"dori_name"` names the Dori in the head
+`folders: [{id, name}]` for their parents; a move (`files.update` with `addParents`) is journaled with
+`folders` for where it went, so moves into different folders are different jobs. Optional config `"dori_name"` names the Dori in the head
 line and the attachment title.
 `막힌 쓰기` counts refused writes only: a `denials.jsonl` row whose method is not
 `GET`/`HEAD`/`CONNECT` and whose reason is not an upstream failure (`request-failed`,

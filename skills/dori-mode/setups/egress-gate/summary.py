@@ -16,8 +16,10 @@ def defang(text: str) -> str:
     return re.sub(r"(?i)\b(h)tt(ps?)://", r"\1xx\2[:]//", text)
 
 
-# Credential shapes a title or path could carry (Discord bot, Google access/refresh, Slack, GitHub tokens).
-SECRET = re.compile(r"[\w-]{23,28}\.[\w-]{6}\.[\w-]{27,}|ya29\.[\w.-]+|1//[\w-]{20,}|xox[abprs]-[\w-]+|gh[pousr]_\w{20,}")
+# Credential shapes a title or path could carry (Discord bot, Google access/refresh, Slack, GitHub classic and
+# fine-grained tokens).
+SECRET = re.compile(r"[\w-]{23,28}\.[\w-]{6}\.[\w-]{27,}|ya29\.[\w.-]+|1//[\w-]{20,}|xox[abprs]-[\w-]+|gh[pousr]_\w{20,}"
+                    r"|github_pat_\w{20,}")
 
 
 def redact(text: str, *known: str) -> str:
@@ -232,11 +234,12 @@ def message(*args, **kwargs) -> str:
 
 def target(row: dict) -> str:
     """A refused request names its host only, unless it is a Google API path (resource ids) or a Discord API
-    path (safe_path already masks webhook and interaction tokens): other services carry capabilities in the
-    path, and safe_path strips only queries."""
+    path on the Discord port (safe_path already masks webhook and interaction tokens): other services carry
+    capabilities in the path, and safe_path strips only queries. The port alone does not make a path Discord's."""
     path = str(row.get("path", ""))
     host = path.lstrip("/").split("/", 1)[0]
-    return path if row.get("port") == "discord" or host.endswith(".googleapis.com") else host
+    discord = row.get("port") == "discord" and path.startswith("/api/v10/")
+    return path if discord or host.endswith(".googleapis.com") else host
 
 
 def stamp(ts: str) -> str:
